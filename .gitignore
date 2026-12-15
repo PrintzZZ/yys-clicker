@@ -1,0 +1,24 @@
+# 本地虚拟环境（约 400MB，不提交）
+.venv/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# WorkBuddy 内部记忆
+.workbuddy/
+
+# 个人运行数据：游戏截图模板、个人流程、诊断截图
+templates/
+scripts/
+docs/bg_*.png
+
+# 画布文档等杂项
+*.miora

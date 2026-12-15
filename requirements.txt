@@ -1,0 +1,4 @@
+PySide6-Essentials>=6.6.0
+opencv-python>=4.9.0
+numpy>=1.26.0
+mss>=9.0.0
