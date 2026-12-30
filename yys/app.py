@@ -13,7 +13,7 @@ from PySide6.QtGui import QBrush, QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -214,7 +214,7 @@ class CandidateList(QWidget):
         self._rl.setSpacing(4)
         lay.addWidget(self._rows)
 
-        b_add = QPushButton("＋ 添加候选标志（前后台各存一张）")
+        b_add = QPushButton("＋ 添加候选标志（框选）")
         b_add.clicked.connect(self._add)
         lay.addWidget(b_add, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -251,23 +251,17 @@ class CandidateList(QWidget):
         h.addWidget(thumb)
 
         reg = c.get("region")
-        bg_file = c.get("file_bg")
-        has_fg = os.path.isfile(os.path.join(TEMPLATE_DIR, c["file"]))
-        has_bg = bool(bg_file) and os.path.isfile(os.path.join(TEMPLATE_DIR, bg_file))
-        ok = "<span style='color:#2e7d32'>✓</span>"
-        no = "<span style='color:#c0392b'>缺</span>"
+        exists = os.path.isfile(os.path.join(TEMPLATE_DIR, c["file"]))
         lines = [os.path.basename(c["file"])]
         if reg:
             lines.append(f"{reg[2]}×{reg[3]} @({reg[0]},{reg[1]})")
-        lines.append(f"前台图 {ok if has_fg else no}　后台图 {ok if has_bg else no}")
+        if not exists:
+            lines.append("<span style='color:#c0392b'>图片文件缺失</span>")
         tag = QLabel("<br>".join(lines))
         tag.setTextFormat(Qt.TextFormat.RichText)
-        tag.setToolTip("左边缩略图是**前台图**（屏幕截取）\n\n"
-                       "前台图：前台模式（真实鼠标）识别用\n"
-                       "后台图：后台模式（窗口渲染）识别用\n"
-                       "两个都有最省心；缺后台图时后台模式会退回前台图，可能认不准\n\n"
-                       "点「重截」会把两张一起更新")
-        tag.setMinimumWidth(160)
+        tag.setToolTip("左边缩略图就是识别用的模板（前后台共用这一张）\n"
+                       "点「改名」可以换成好认的名字，「重截」保持原名")
+        tag.setMinimumWidth(150)
         h.addWidget(tag, 1)
 
         sp = QDoubleSpinBox()
@@ -280,10 +274,15 @@ class CandidateList(QWidget):
         h.addWidget(sp)
 
         b_re = QPushButton("重截")
+        b_re.setToolTip("保持这个名字，重新框一次")
         b_re.clicked.connect(lambda _=False, i=i: self._recapture(i))
+        b_rn = QPushButton("改名")
+        b_rn.setToolTip("给这张图标个好认的名字（比如 战斗结束-魂）")
+        b_rn.clicked.connect(lambda _=False, i=i: self._rename(i))
         b_del = QPushButton("删")
         b_del.clicked.connect(lambda _=False, i=i: self._remove(i))
         h.addWidget(b_re)
+        h.addWidget(b_rn)
         h.addWidget(b_del)
         return row
 
@@ -291,7 +290,7 @@ class CandidateList(QWidget):
         got = self._capture(None)
         if not got:
             return
-        self._cands.append({"file": got["file"], "file_bg": got.get("file_bg"),
+        self._cands.append({"file": got["file"],
                             "region": got["region"], "threshold": self._thr})
         self._rebuild()
 
@@ -299,12 +298,44 @@ class CandidateList(QWidget):
         got = self._capture(self._cands[i]["file"])
         if not got:
             return
-        self._cands[i].update({"file": got["file"], "file_bg": got.get("file_bg"),
-                               "region": got["region"]})
+        self._cands[i].update({"file": got["file"], "region": got["region"]})
         self._rebuild()
 
     def _remove(self, i: int):
         self._cands.pop(i)
+        self._rebuild()
+
+    @staticmethod
+    def _clean_name(name: str) -> str:
+        bad = '<>:"/\\|?*'
+        name = "".join(ch for ch in name if ch not in bad and ord(ch) >= 32).strip()
+        if name.lower().endswith(".png"):
+            name = name[:-4]
+        return name.strip(" .")[:40]
+
+    def _rename(self, i: int):
+        cur = os.path.splitext(os.path.basename(self._cands[i]["file"]))[0]
+        new, ok = QInputDialog.getText(self, "重命名标志图",
+                                       "新名字（不用写 .png）：", text=cur)
+        if not ok:
+            return
+        name = self._clean_name(new)
+        if not name or name == cur:
+            return
+        fname = name + ".png"
+        src = os.path.join(TEMPLATE_DIR, self._cands[i]["file"])
+        dst = os.path.join(TEMPLATE_DIR, fname)
+        others = {c.get("file") for j, c in enumerate(self._cands) if j != i}
+        if fname in others or (os.path.exists(dst) and os.path.abspath(dst) != os.path.abspath(src)):
+            QMessageBox.warning(self, "名字重复", f"已经有同名图片了：{fname}\n换个名字吧。")
+            return
+        try:
+            if os.path.isfile(src):
+                os.replace(src, dst)
+        except OSError as e:
+            QMessageBox.warning(self, "重命名失败", str(e))
+            return
+        self._cands[i]["file"] = fname
         self._rebuild()
 
     def _set_thr(self, i: int, v: float):
@@ -324,7 +355,7 @@ class StepDialog(QDialog):
         self._on_peek = on_peek
         self._to_rel = to_rel or (lambda pt: pt)
         self.setWindowTitle(f"编辑步骤 · {TYPE_LABEL.get(self.step.type, self.step.type)}")
-        self.setMinimumWidth(560 if self.step.type == "image" else 480)
+        self.setMinimumWidth(600 if self.step.type == "image" else 480)
 
         root = QVBoxLayout(self)
         root.setSpacing(12)
@@ -1146,25 +1177,6 @@ class MainWindow(QMainWindow):
         finally:
             self.setWindowOpacity(1.0)
 
-    def _grab_window_region(self, region: tuple[int, int, int, int]):
-        """从窗口渲染里取一块（屏幕坐标传入），失败返回 None。"""
-        if self._win is None:
-            return None
-        rel = self._to_rel((region[0], region[1]))
-        cap = winapi.ClientCapture(self._win.hwnd)
-        try:
-            frame = cap.grab(self._win.rect[2], self._win.rect[3])
-        finally:
-            cap.close()
-        if frame is None:
-            return None
-        x, y = max(0, rel[0]), max(0, rel[1])
-        x2 = min(frame.shape[1], x + region[2])
-        y2 = min(frame.shape[0], y + region[3])
-        if x2 <= x or y2 <= y:
-            return None
-        return frame[y:y2, x:x2].copy()
-
     @staticmethod
     def _img_diff(a, b) -> float:
         if a is None or b is None or a.shape != b.shape:
@@ -1188,25 +1200,17 @@ class MainWindow(QMainWindow):
 
     def _wait_stable(self, region, max_wait: float = 0.9, gap: float = 0.06,
                      max_frames: int = 24):
-        """截标志图之前先等画面稳下来，返回 (图, 来源)。
+        """截标志图之前先等画面稳下来。返回 (图, 说明)。
 
         连着采几帧：够稳就立刻用；背景本身就在动时，挑"帧间差最小"的那一帧——
         标志闪一下、渐隐渐显时能截到它停住的样子，而不是半透明的中间态。
         """
-        if (self.script.bg_mode and self._win is not None
-                and winapi.foreground_hwnd() != self._win.hwnd):
-            src = "window"
-            def grab(): return self._grab_window_region(region)
-        else:
-            src = "screen"
-            def grab(): return vision.grab(region)
-
         frames: list = []
         t0 = time.perf_counter()
         while len(frames) < max_frames and (
                 time.perf_counter() - t0 < max_wait or len(frames) < 3):
             try:
-                img = grab()
+                img = vision.grab(region)
             except Exception:  # noqa: BLE001
                 break
             if img is None or img.size == 0:
@@ -1220,59 +1224,46 @@ class MainWindow(QMainWindow):
 
         img, why = self._pick_stable(frames)
         if img is None:
-            return None, src
-        self._log(f"  {why}（{src}，采了 {len(frames)} 帧）→ 截图")
-        return img, src
+            return None, why
+        self._log(f"  {why}（采了 {len(frames)} 帧）→ 截图")
+        return img, why
 
     def _capture_candidate(self, keep: str | None = None, pad: int = 18):
-        """框一块 → 同时存两张模板：前台图（屏幕）和后台图（窗口渲染）。
+        """框一块 → 等画面静止 → 存成一张模板。前后台共用这一张。
 
-        返回 {file, file_bg, region, bg_ok}；后台模式运行时自动用 file_bg。
+        返回 {file, region}。
         """
         region = self._hidden_call(lambda: picker.pick_region(
             "框选标志图（只框标志本身，别带会动的东西）\n松开后会自动等画面静止再截"))
         if not region:
             return None
 
+        if self._win is not None and winapi.foreground_hwnd() != self._win.hwnd:
+            self._log("  ⚠ 框选时游戏不在前台，截到的可能是盖在上面的窗口。"
+                      "请让游戏显示出来再截。")
+
         # 先等画面静止，短命的标志也抓得住
-        stable, src = self._wait_stable(region)
-        try:
-            img_fg = stable if src == "screen" and stable is not None else vision.grab(region)
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "截图失败", str(e))
-            return None
-        if img_fg is None or img_fg.size == 0:
+        stable, _why = self._wait_stable(region)
+        img = stable
+        if img is None:
+            try:
+                img = vision.grab(region)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "截图失败", str(e))
+                return None
+        if img is None or img.size == 0:
             QMessageBox.warning(self, "截图失败", "屏幕这一块没截到，换个位置再试。")
             return None
 
-        img_bg = None
-        try:
-            img_bg = (stable if src == "window" and stable is not None
-                      else self._grab_window_region(region))
-        except Exception:  # noqa: BLE001
-            img_bg = None
-
         name = keep or f"tpl_{uuid.uuid4().hex[:8]}.png"
-        base, ext = os.path.splitext(name)
-        name_bg = f"{base}_bg{ext or '.png'}"
         try:
-            vision.save_template(os.path.join(TEMPLATE_DIR, name), img_fg)
-            if img_bg is not None and img_bg.size:
-                vision.save_template(os.path.join(TEMPLATE_DIR, name_bg), img_bg)
+            vision.save_template(os.path.join(TEMPLATE_DIR, name), img)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "保存模板失败", str(e))
             return None
 
-        bg_ok = img_bg is not None and bool(getattr(img_bg, "size", 0))
-        if not bg_ok:
-            self._log("  ⚠ 后台图没截到（PrintWindow 失败）：本程序未提权，或窗口不可渲染。"
-                      "先只存前台图，等有条件再点「重截」。")
-        elif winapi.foreground_hwnd() != self._win.hwnd if self._win else False:
-            self._log("  ⚠ 截前台图时游戏不在前台，前台图可能截到了遮挡窗口。"
-                      "建议让游戏显示出来再重截一次。")
-
         rel = self._to_rel((region[0], region[1]))
-        h, w = img_fg.shape[:2]
+        h, w = img.shape[:2]
         x, y = rel[0] - pad, rel[1] - pad
         w, h = w + pad * 2, h + pad * 2
         if self._win is not None and (self.script.coord_mode == "window" or self.script.bg_mode):
@@ -1280,8 +1271,7 @@ class MainWindow(QMainWindow):
             x2, y2 = min(x + w, cw), min(y + h, ch)
             x, y = max(x, 0), max(y, 0)
             w, h = max(8, x2 - x), max(8, y2 - y)
-        return {"file": name, "file_bg": name_bg if bg_ok else None, "region": (x, y, w, h),
-                "bg_ok": bg_ok}
+        return {"file": name, "region": (x, y, w, h)}
 
     # ------------------------------------------------------------ 录制
     def toggle_record(self):
@@ -1537,12 +1527,7 @@ class MainWindow(QMainWindow):
         lines, hits, rects = [], [], []
         t_all = time.perf_counter()
         for i, c in enumerate(cands):
-            if bg and c.get("file_bg"):
-                use, mark = c["file_bg"], "（后台图）"
-            elif bg:
-                use, mark = c["file"], "（缺后台图，暂用前台图）"
-            else:
-                use, mark = c["file"], ""
+            use, mark = c["file"], ""      # 前后台同一张模板
             name = os.path.basename(use)
             tpl = vision.load_template(os.path.join(TEMPLATE_DIR, use))
             if tpl is None:

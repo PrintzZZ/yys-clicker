@@ -79,7 +79,6 @@ class Step:
         d["duration"] = list(self.duration)
         d["candidates"] = [
             {"file": c["file"],
-             "file_bg": c.get("file_bg"),
              "region": list(c["region"]) if c.get("region") else None,
              "threshold": float(c.get("threshold", self.threshold))}
             for c in self.candidate_list()
@@ -98,10 +97,10 @@ class Step:
                 s.offset = (int(v[0]), int(v[1]))
             elif k == "candidates" and isinstance(v, list):
                 s.candidates = [
-                    {"file": c.get("file", ""),
-                     "file_bg": (c.get("file_bg") or None),
-                     "region": tuple(int(i) for i in c["region"]) if c.get("region") else None,
-                     "threshold": float(c.get("threshold", s.threshold))}
+                    {  # 旧字段 file_bg 已废弃，读到也忽略
+                        "file": c.get("file", ""),
+                        "region": tuple(int(i) for i in c["region"]) if c.get("region") else None,
+                        "threshold": float(c.get("threshold", s.threshold))}
                     for c in v if isinstance(c, dict) and c.get("file")
                 ]
             elif hasattr(s, k):
@@ -112,7 +111,7 @@ class Step:
     def candidate_list(self) -> list[dict]:
         """规范化后的候选列表；旧文件（只有 template）自动包成一条。
 
-        每项：{file 前台图, file_bg 后台图(可空), region, threshold}
+        每项：{file 模板图, region, threshold}。前后台共用同一张图。
         """
         out: list[dict] = []
         for c in self.candidates:
@@ -122,19 +121,17 @@ class Step:
             reg = c.get("region")
             out.append({
                 "file": f,
-                "file_bg": (c.get("file_bg") or "").strip() or None,
                 "region": tuple(int(v) for v in reg) if reg and len(reg) == 4 else None,
                 "threshold": float(c.get("threshold", self.threshold)),
             })
         if not out and self.template:
-            out.append({"file": self.template, "file_bg": None,
+            out.append({"file": self.template,
                         "region": tuple(self.region) if self.region else None,
                         "threshold": self.threshold})
         return out
 
     def set_candidates(self, cands: list[dict]) -> None:
         self.candidates = [{"file": c["file"],
-                            "file_bg": (c.get("file_bg") or None),
                             "region": tuple(c["region"]) if c.get("region") else None,
                             "threshold": float(c.get("threshold", self.threshold))}
                            for c in cands if c.get("file")]

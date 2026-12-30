@@ -38,7 +38,6 @@ class Runner(threading.Thread):
         self._t_start = 0.0
         self._warned_focus = False
         self._warned_capture = False
-        self._warned_bg: set[str] = set()
         self._backtracks = 0
         self._win: winapi.WindowInfo | None = None
         self._tpl_cache: dict[str, tuple[float, object]] = {}
@@ -157,13 +156,6 @@ class Runner(threading.Thread):
             if self.bg:
                 self._cap = winapi.ClientCapture(self._win.hwnd)
                 self.on_log("  后台模式：窗口消息输入 + PrintWindow 抓图，不碰真实鼠标")
-                miss = [os.path.basename(c["file"]) for st in self.script.steps
-                        if st.type == "image" for c in st.candidate_list()
-                        if not c.get("file_bg")]
-                if miss:
-                    shown = "、".join(miss[:4]) + ("…" if len(miss) > 4 else "")
-                    self.on_log(f"  ⚠ 有 {len(miss)} 张候选没有后台图（{shown}），"
-                                f"会退回前台图、可能认不准；建议编辑该步骤点「重截」")
             if self.activate_window and self._win is not None and not self.bg:
                 winapi.bring_to_front(self._win.hwnd)
                 self._sleep(human.rand_delay(0.35, 0.7))
@@ -404,13 +396,7 @@ class Runner(threading.Thread):
 
         loaded = []
         for c in cands:
-            fname = c["file"]
-            if self.bg:
-                if c.get("file_bg"):
-                    fname = c["file_bg"]
-                elif c["file"] not in self._warned_bg:
-                    self._warned_bg.add(c["file"])
-                    self.on_log(f"  ⚠ {os.path.basename(c['file'])} 没有后台图，先用前台图顶着")
+            fname = c["file"]        # 前后台共用同一张模板
             tpl = self._load_template_path(fname)
             if tpl is None:
                 self.on_log(f"  [{idx}] 候选图缺失：{fname}")
