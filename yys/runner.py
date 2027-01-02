@@ -166,6 +166,7 @@ class Runner(threading.Thread):
                 self._check()
                 self.on_log(f"—— 第 {loop_idx + 1}/{total} 轮 ——")
                 self._backtracks = 0
+                frames: list[dict] = []      # 循环栈：{idx 循环开始下标, iter 第几次, t0 本轮开始时刻}
                 i = 0
                 while i < n:
                     step = self.script.steps[i]
@@ -174,6 +175,57 @@ class Runner(threading.Thread):
                     self._refresh_window()
                     self._ensure_front()
                     self._guard()
+
+                    if step.type == "loop_start":
+                        frames.append({"idx": i, "iter": 1, "t0": time.perf_counter()})
+                        self.on_log(f"  [{i + 1}] 循环开始：{step.summary()}（第 1 次）")
+                        i += 1
+                        continue
+
+                    if step.type == "loop_end":
+                        if not frames or frames[-1]["idx"] >= i:
+                            self.on_log(f"  [{i + 1}] 循环结束前面没有对应的「循环开始」，跳过")
+                            i += 1
+                            continue
+                        fr = frames[-1]
+                        ls_i = fr["idx"]
+                        ls = self.script.steps[ls_i]
+                        # 1) 结束标志：每轮结束时查一次，命中就退出循环
+                        hit = self._loop_flag_hit(ls)
+                        if hit is not None:
+                            name, score = hit
+                            self.on_log(f"  [{i + 1}] 出现结束标志 {name} {score:.3f}"
+                                        f" → 循环结束（共 {fr['iter']} 次）")
+                            frames.pop()
+                            i += 1
+                            continue
+                        cnt = max(0, int(ls.loop_count))
+                        if cnt <= 0 and not ls.candidate_list():
+                            self.on_log("  ⚠ 循环既没有次数上限也没有结束标志，只走一遍")
+                            frames.pop()
+                            i += 1
+                            continue
+                        if cnt > 0 and fr["iter"] >= cnt:
+                            self.on_log(f"  [{i + 1}] 已完成 {fr['iter']}/{cnt} 次 → 循环结束")
+                            frames.pop()
+                            i += 1
+                            continue
+                        # 2) 下一轮：间隔按「本轮开始到下一轮开始」的最短周期算
+                        period = human.rand_delay(*ls.loop_interval)
+                        elapsed = time.perf_counter() - fr["t0"]
+                        wait = period - elapsed
+                        if wait > 0:
+                            self.on_log(f"  [{i + 1}] 第 {fr['iter'] + 1} 次循环（等 {wait:.2f}s）")
+                            mark = time.perf_counter()
+                            self._sleep(wait)
+                            self._guard_since(mark)
+                        else:
+                            self.on_log(f"  [{i + 1}] 第 {fr['iter'] + 1} 次循环"
+                                        f"（本轮动作已用 {elapsed:.2f}s，不再等）")
+                        fr["iter"] += 1
+                        fr["t0"] = time.perf_counter()
+                        i = ls_i + 1
+                        continue
 
                     ok = self._exec(step, i + 1)
                     resume = None
@@ -188,6 +240,9 @@ class Runner(threading.Thread):
                     if i < n - 1 or loop_idx < total - 1:
                         self._sleep(human.rand_delay(*step.delay))
                     i += 1
+
+                if frames:
+                    self.on_log("  ⚠ 「循环开始」没有配对的「循环结束」，循环只走了一遍")
 
                 if loop_idx < total - 1:
                     wait = human.rand_delay(*self.script.loop_delay)
@@ -226,6 +281,31 @@ class Runner(threading.Thread):
         last = getattr(self.monitor, "last_user_input", 0.0)
         if last and time.perf_counter() - last < 0.35:
             raise Abort("检测到手动操作")
+
+    def _guard_since(self, mark: float) -> None:
+        """睡完再查一次：睡的过程中用户动过鼠标/键盘，也要停。"""
+        if not self.guard_user_input or self.monitor is None:
+            return
+        last = getattr(self.monitor, "last_user_input", 0.0)
+        if last and last >= mark:
+            raise Abort("检测到手动操作")
+
+    def _loop_flag_hit(self, loop_step: Step):
+        """循环的结束标志：当前画面里命中任一张候选图就返回 (文件名, 分数)。"""
+        cands = loop_step.candidate_list()
+        if not cands:
+            return None
+        scales = self._scales(loop_step.scales)
+        frame = self._frame() if self.bg else None
+        for c in cands:
+            tpl = self._load_template_path(c["file"])
+            if tpl is None:
+                continue
+            rect = self._expand_if_tight(self._region_rect(c["region"]), tpl)
+            m = self._find(tpl, rect, c["threshold"], scales, frame)
+            if m is not None:
+                return os.path.basename(c["file"]), m.score
+        return None
 
     # ------------------------------------------------------------ 单步
     def _on_image_fail(self, step: Step, idx: int):

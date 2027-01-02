@@ -14,6 +14,8 @@ TYPE_LABEL = {
     "wait": "等待",
     "key": "按键",
     "drag": "拖拽",
+    "loop_start": "循环开始",
+    "loop_end": "循环结束",
 }
 
 
@@ -65,6 +67,11 @@ class Step:
     key: str = "space"
     times: int = 1
 
+    # --- loop_start ---
+    loop_count: int = 10                 # 最多循环几次；0 = 不限（靠结束标志或手动停）
+    loop_interval: tuple[float, float] = (0.9, 1.1)   # 每轮最短周期（从上轮开始计时）
+    # 结束标志复用 candidates / threshold / scales：每轮结束时检查一次，命中就退出循环
+
     # 内部：录制时记录的时间戳，用于回填 delay
     _stamp: float = field(default=0.0, repr=False, compare=False)
 
@@ -77,6 +84,7 @@ class Step:
             d["target_region"] = list(self.target_region)
         d["offset"] = list(self.offset)
         d["duration"] = list(self.duration)
+        d["loop_interval"] = list(self.loop_interval)
         d["candidates"] = [
             {"file": c["file"],
              "region": list(c["region"]) if c.get("region") else None,
@@ -89,7 +97,7 @@ class Step:
     def from_dict(cls, d: dict) -> "Step":
         s = cls(type=d.get("type", "click"))
         for k, v in d.items():
-            if k in ("delay", "duration") and isinstance(v, (list, tuple)):
+            if k in ("delay", "duration", "loop_interval") and isinstance(v, (list, tuple)):
                 setattr(s, k, (float(v[0]), float(v[1])))
             elif k in ("region", "target_region") and v:
                 setattr(s, k, tuple(int(i) for i in v))
@@ -140,6 +148,10 @@ class Step:
             self.template = norm[0]["file"]
             self.region = norm[0]["region"]
             self.threshold = norm[0]["threshold"]
+        else:
+            # 清空候选时连旧字段一起清掉，否则 template 会把旧图「复活」出来
+            self.template = ""
+            self.region = None
 
     def summary(self) -> str:
         if self.type == "click":
@@ -167,6 +179,23 @@ class Step:
             return f"{self.duration[0]:.1f}~{self.duration[1]:.1f}s"
         if self.type == "key":
             return f"{self.key} ×{self.times}"
+        if self.type == "loop_start":
+            parts = []
+            cands = self.candidate_list()
+            if cands:
+                nm = os.path.basename(cands[0]["file"])
+                if len(cands) > 1:
+                    nm += f"等{len(cands)}张"
+                parts.append(f"直到 {nm}")
+                if self.loop_count > 0:
+                    parts.append(f"最多{self.loop_count}次")
+            else:
+                parts.append(f"最多{self.loop_count}次" if self.loop_count > 0 else "次数未设")
+            a, b = self.loop_interval
+            parts.append(f"每{a:.1f}s" if abs(a - b) < 1e-6 else f"每{a:.1f}~{b:.1f}s")
+            return " · ".join(parts)
+        if self.type == "loop_end":
+            return "回到循环开头"
         return ""
 
     def delay_text(self) -> str:

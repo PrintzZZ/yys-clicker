@@ -355,7 +355,7 @@ class StepDialog(QDialog):
         self._on_peek = on_peek
         self._to_rel = to_rel or (lambda pt: pt)
         self.setWindowTitle(f"编辑步骤 · {TYPE_LABEL.get(self.step.type, self.step.type)}")
-        self.setMinimumWidth(600 if self.step.type == "image" else 480)
+        self.setMinimumWidth(600 if self.step.type in ("image", "loop_start") else 480)
 
         root = QVBoxLayout(self)
         root.setSpacing(12)
@@ -564,9 +564,48 @@ class StepDialog(QDialog):
             rl.addWidget(self._ed_key, 1); rl.addWidget(QLabel("×")); rl.addWidget(self._sp_times)
             form.addRow("按键", row)
 
+        elif self.step.type == "loop_start":
+            self._form = form
+            self._sp_loop_count = QSpinBox()
+            self._sp_loop_count.setRange(0, 99999)
+            self._sp_loop_count.setSuffix(" 次")
+            self._sp_loop_count.setSpecialValueText("不限（等结束标志出现）")
+            self._sp_loop_count.setValue(max(0, int(self.step.loop_count)))
+            form.addRow("最多循环", self._sp_loop_count)
+
+            self._rg_loop = RangeEdit(*self.step.loop_interval, step_=0.1, maximum=3600)
+            self._rg_loop.setToolTip("从上一轮开始计时的最短周期；一轮动作本身更久时就不再额外等。\n"
+                                     "想让节奏更稳，可以把循环体内步骤的「之后等待」调小一点。")
+            form.addRow("每轮间隔", self._rg_loop)
+
+            self._cand_list = CandidateList(self.step.candidate_list(),
+                                            self._capture or (lambda k: None),
+                                            default_thr=self.step.threshold)
+            form.addRow("结束标志", self._cand_list)
+
+            frow = QWidget()
+            fl = QHBoxLayout(frow); fl.setContentsMargins(0, 0, 0, 0); fl.setSpacing(6)
+            b_ft = QPushButton("测试识别")
+            b_ft.setToolTip("测一下这张结束标志图现在能不能认到")
+            b_ft.clicked.connect(self._do_test_flag)
+            fl.addWidget(b_ft)
+            tipf = QLabel("每轮结束时检查一次，认到就退出循环；可以留空（只按次数）")
+            tipf.setObjectName("sub")
+            fl.addWidget(tipf); fl.addStretch(1)
+            form.addRow("", frow)
+
+        elif self.step.type == "loop_end":
+            self._form = form
+            tip = QLabel("这是循环的结束标记，没有可调参数。\n"
+                         "循环次数、每轮间隔、结束标志，请编辑它上面配对的「循环开始」。")
+            tip.setObjectName("sub")
+            form.addRow("说明", tip)
+
         self._rg_delay = RangeEdit(*self.step.delay, step_=0.05, maximum=120)
         form.addRow("之后等待", self._rg_delay)
         form.addRow("备注", self._ed_desc)
+        if self.step.type in ("loop_start", "loop_end"):
+            self._set_row_visible(self._rg_delay, False)   # 循环的节奏由「每轮间隔」管
 
         root.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -588,6 +627,18 @@ class StepDialog(QDialog):
         tmp.target = self._cb_target.currentData() or "match"
         tmp.click_x, tmp.click_y = self._sp_px.value(), self._sp_py.value()
         tmp.target_region, tmp.margin = self._p_rand.value()
+        self._on_test(tmp, self)
+
+    def _do_test_flag(self):
+        """测「结束标志」能不能认到：当成一个只检测不点击的识图步骤交给主窗口。"""
+        if not self._on_test:
+            return
+        tmp = Step(type="image", action="check", target="match",
+                   threshold=self.step.threshold, timeout=1.0, scales=self.step.scales)
+        tmp.set_candidates(self._cand_list.candidates())
+        if not tmp.candidate_list():
+            QMessageBox.information(self, "没有结束标志", "先点「＋ 添加候选标志」框一张，再测试。")
+            return
         self._on_test(tmp, self)
 
     def _sync_fail_ui(self, *_):
@@ -711,6 +762,15 @@ class StepDialog(QDialog):
         elif s.type == "key":
             s.key = self._ed_key.text().strip() or "space"
             s.times = self._sp_times.value()
+        elif s.type == "loop_start":
+            s.loop_count = self._sp_loop_count.value()
+            s.loop_interval = self._rg_loop.values()
+            s.set_candidates(self._cand_list.candidates())
+            if s.loop_count == 0 and not s.candidate_list():
+                QMessageBox.warning(self, "循环没有结束条件",
+                                    "把「最多循环」设成大于 0，或者给「结束标志」加一张图。\n"
+                                    "不然这个循环不会停。")
+                return
         self.accept()
 
 
@@ -826,8 +886,12 @@ class MainWindow(QMainWindow):
         self.btn_add_wait.clicked.connect(lambda: self._add_simple("wait"))
         self.btn_add_key = QPushButton("＋ 按键")
         self.btn_add_key.clicked.connect(lambda: self._add_simple("key"))
+        self.btn_add_loop = QPushButton("＋ 循环")
+        self.btn_add_loop.setToolTip("把选中的步骤包进循环里；没选中就插一个空循环。\n"
+                                     "可设「最多几次 + 每轮间隔」，或加一张结束标志图：出现就退出循环")
+        self.btn_add_loop.clicked.connect(self.add_loop_step)
         for b in (self.btn_add_click, self.btn_add_image, self.btn_add_drag,
-                  self.btn_add_wait, self.btn_add_key):
+                  self.btn_add_wait, self.btn_add_key, self.btn_add_loop):
             bar.addWidget(b)
         bar.addStretch(1)
         outer.addLayout(bar)
@@ -1041,16 +1105,33 @@ class MainWindow(QMainWindow):
     def _refresh_table(self, keep_row: int | None = None):
         row = self.table.currentRow() if keep_row is None else keep_row
         self.table.setRowCount(len(self.script.steps))
+        depth = 0
         for i, st in enumerate(self.script.steps):
-            vals = [str(i + 1), TYPE_LABEL.get(st.type, st.type), st.summary(), st.delay_text(), st.desc]
+            if st.type == "loop_end":
+                depth = max(0, depth - 1)
+            cur_depth = depth
+            if st.type == "loop_start":
+                depth += 1
+            # 循环体内的步骤缩进显示，一眼能看出在循环里
+            content = ("　" * cur_depth) + st.summary()
+            is_loop = st.type in ("loop_start", "loop_end")
+            vals = [str(i + 1), TYPE_LABEL.get(st.type, st.type), content,
+                    "—" if is_loop else st.delay_text(), st.desc]
+            tint = QColor("#fdf3e0") if is_loop else None
             for c, v in enumerate(vals):
                 item = QTableWidgetItem(v)
+                if c == 2:
+                    item.setToolTip(content.strip())
                 if c == 0:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     item.setForeground(QColor("#9aa1ad"))
                 if c == 1:
                     item.setForeground(QColor({"click": "#3b6ef0", "image": "#0f9d76",
-                                               "wait": "#8a8f9a", "key": "#a35bd0"}.get(st.type, "#333")))
+                                               "wait": "#8a8f9a", "key": "#a35bd0",
+                                               "drag": "#2c8a8a", "loop_start": "#c26a00",
+                                               "loop_end": "#c26a00"}.get(st.type, "#333")))
+                if tint is not None:
+                    item.setBackground(QBrush(tint))
                 self.table.setItem(i, c, item)
         self.lb_count.setText(f"{len(self.script.steps)} 步")
         if 0 <= row < self.table.rowCount():
@@ -1098,6 +1179,82 @@ class MainWindow(QMainWindow):
         self._refresh_table(len(self.script.steps) - 1)
         self._log(f"已添加拖拽 ({r1[0]},{r1[1]}) → ({r2[0]},{r2[1]})")
 
+    # ------------------------------------------------------------ 循环
+    @staticmethod
+    def _matching_end(steps: list[Step], start: int) -> int | None:
+        """与 start 处「循环开始」配对的「循环结束」下标。"""
+        depth = 0
+        for k in range(start, len(steps)):
+            if steps[k].type == "loop_start":
+                depth += 1
+            elif steps[k].type == "loop_end":
+                depth -= 1
+                if depth == 0:
+                    return k
+        return None
+
+    @staticmethod
+    def _matching_start(steps: list[Step], end: int) -> int | None:
+        depth = 0
+        for k in range(end, -1, -1):
+            if steps[k].type == "loop_end":
+                depth += 1
+            elif steps[k].type == "loop_start":
+                depth -= 1
+                if depth == 0:
+                    return k
+        return None
+
+    @staticmethod
+    def _loops_balanced(steps: list[Step]) -> bool:
+        depth = 0
+        for s in steps:
+            if s.type == "loop_start":
+                depth += 1
+            elif s.type == "loop_end":
+                depth -= 1
+                if depth < 0:
+                    return False
+        return depth == 0
+
+    def add_loop_step(self):
+        """＋ 循环：把选中的步骤包进循环；没选中就插一个空循环。"""
+        r = self.table.currentRow()
+        steps = self.script.steps
+        start = Step(type="loop_start", loop_count=10, loop_interval=(0.9, 1.1),
+                     threshold=self.sp_thr.value(), delay=(0.0, 0.0))
+        end = Step(type="loop_end", delay=(0.0, 0.0))
+        if 0 <= r < len(steps):
+            first = last = r
+            if steps[r].type == "loop_start":
+                last = self._matching_end(steps, r) or r
+            elif steps[r].type == "loop_end":
+                first = self._matching_start(steps, r)
+                if first is None:
+                    first = r
+            # 包住 [first, last] 这一整段（单个步骤，或一整块循环）
+            steps.insert(first, start)
+            steps.insert(last + 2, end)
+            focus = first
+        else:
+            steps.extend([start, end])
+            focus = len(steps) - 2
+        self._refresh_table(focus)
+
+        def _apply(new: Step):
+            i = next((k for k, s in enumerate(self.script.steps) if s is start), -1)
+            if i >= 0:
+                self.script.steps[i] = new
+            self._refresh_table(i if i >= 0 else focus)
+            self._log(f"已添加循环：{new.summary()}")
+
+        def _cancel():
+            # 取消就把这对标记撤掉，不留空循环
+            self.script.steps = [s for s in self.script.steps if s is not start and s is not end]
+            self._refresh_table(focus)
+
+        self._open_step_dialog(start, _apply, on_cancel=_cancel)
+
     def _add_simple(self, kind: str):
         if kind == "wait":
             st = Step(type="wait", duration=(1.0, 2.0), delay=(0.1, 0.3))
@@ -1125,7 +1282,7 @@ class MainWindow(QMainWindow):
         self._open_step_dialog(st, _apply)
 
     # ------------------------------------------------------------ 步骤对话框（非模态）
-    def _open_step_dialog(self, step: Step, on_accept):
+    def _open_step_dialog(self, step: Step, on_accept, on_cancel=None):
         """不用 exec()：模态阻塞会让"框选/取点"这类再开窗的操作卡死。"""
         dlg = StepDialog(step, capture=self._capture_candidate, to_rel=self._to_rel,
                          on_test=self.test_step, on_peek=self.peek_bg, parent=self)
@@ -1136,6 +1293,8 @@ class MainWindow(QMainWindow):
             try:
                 if code == QDialog.DialogCode.Accepted:
                     on_accept(dlg.step)
+                elif on_cancel is not None:
+                    on_cancel()
             finally:
                 if dlg in self._step_dialogs:
                     self._step_dialogs.remove(dlg)
@@ -1149,15 +1308,39 @@ class MainWindow(QMainWindow):
 
     def delete_selected(self):
         r = self.table.currentRow()
-        if 0 <= r < len(self.script.steps):
-            self.script.steps.pop(r)
-            self._refresh_table(max(0, r - 1))
+        if not (0 <= r < len(self.script.steps)):
+            return
+        st = self.script.steps[r]
+        if st.type in ("loop_start", "loop_end"):
+            a, b = r, r
+            if st.type == "loop_start":
+                b = self._matching_end(self.script.steps, r) or r
+            else:
+                a = self._matching_start(self.script.steps, r)
+                if a is None:
+                    a = r
+            msg = ("删除循环会把配对的「循环结束」一起删掉——循环体保留，只执行一遍。\n继续吗？"
+                   if b != a else "删除这个落单的循环标记？")
+            if QMessageBox.question(self, "删除循环", msg) != QMessageBox.StandardButton.Yes:
+                return
+            for k in sorted({a, b}, reverse=True):
+                self.script.steps.pop(k)
+            self._refresh_table(max(0, a - 1))
+            return
+        self.script.steps.pop(r)
+        self._refresh_table(max(0, r - 1))
 
     def move_selected(self, delta: int):
         r = self.table.currentRow()
         j = r + delta
         if 0 <= r < len(self.script.steps) and 0 <= j < len(self.script.steps):
-            self.script.steps[r], self.script.steps[j] = self.script.steps[j], self.script.steps[r]
+            steps = self.script.steps
+            steps[r], steps[j] = steps[j], steps[r]
+            if not self._loops_balanced(steps):
+                steps[r], steps[j] = steps[j], steps[r]   # 还原
+                QMessageBox.information(self, "不能这样移", "这样移动会让「循环开始 / 循环结束」配不上对，"
+                                                          "先把循环体里的步骤移进/移出循环吧。")
+                return
             self._refresh_table(j)
 
     def clear_steps(self):
@@ -1438,10 +1621,15 @@ class MainWindow(QMainWindow):
 
     def _mark_running(self, idx: int):
         for r in range(self.table.rowCount()):
+            loop_row = (r < len(self.script.steps)
+                        and self.script.steps[r].type in ("loop_start", "loop_end"))
             for c in range(self.table.columnCount()):
                 it = self.table.item(r, c)
                 if it:
-                    it.setBackground(QBrush(QColor("#e8f0ff")) if r == idx else QBrush())
+                    if r == idx:
+                        it.setBackground(QBrush(QColor("#e8f0ff")))
+                    else:
+                        it.setBackground(QBrush(QColor("#fdf3e0")) if loop_row else QBrush())
         if 0 <= idx < self.table.rowCount():
             self.table.scrollToItem(self.table.item(idx, 0))
 
